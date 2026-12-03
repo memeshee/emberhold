@@ -1,0 +1,6 @@
+out/
+out2/
+.probe-*.png
+node_modules/
+*.log
+colony-session.log
