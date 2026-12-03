@@ -7,10 +7,12 @@
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 //
-// The kit's scorer refuses an entry over any of the caps below, so this program refuses it first,
-// with a readable reason, rather than hand in a dossier the gate would throw out.
+// The grader mounts /output itself and hands the program a user that may write inside it but not
+// remove it, and every file it copies out of the read-only /bot keeps that read-only mode. So the
+// program clears the entries inside the output directory (never the mount point), then hands the
+// tree modes any reader can use: 0755 for directories, 0644 for files.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -32,7 +34,33 @@ function copyTree(from: string, to: string): void {
   cpSync(from, to, { recursive: true });
 }
 
-/** Count the files and bytes a directory holds, skipping nothing: the gate counts directories too. */
+/** Empty the output directory's entries; /output is a mount point and must not be removed. */
+function clearInside(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const target = join(dir, name);
+    try {
+      chmodSync(target, 0o755);
+    } catch {
+      // a file already writable, or one that is not ours to chmod; the remove below reports it
+    }
+    rmSync(target, { recursive: true, force: true });
+  }
+}
+
+/** Directories 0755 and files 0644: the grader reads this tree as another user. */
+function openPermissions(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      chmodSync(path, 0o755);
+      openPermissions(path);
+    } else if (entry.isFile()) {
+      chmodSync(path, 0o644);
+    }
+  }
+}
+
+/** Count the files and bytes a directory holds, for the build log. */
 function measure(dir: string): { files: number; bytes: number } {
   let files = 0;
   let bytes = 0;
@@ -51,12 +79,13 @@ function measure(dir: string): { files: number; bytes: number } {
 }
 
 function main(): void {
-  // A clean output directory: the grader always starts empty, and a local run should match it.
-  rmSync(OUT, { recursive: true, force: true });
+  // The mount point already exists in the grader; mkdir keeps a local run working too.
   mkdirSync(OUT, { recursive: true });
+  clearInside(OUT);
 
   copyTree(join(ROOT, 'game'), join(OUT, 'game'));
   copyTree(join(ROOT, 'screenshots'), join(OUT, 'screenshots'));
+  openPermissions(OUT);
 
   const game = measure(join(OUT, 'game'));
   const shots = measure(join(OUT, 'screenshots'));
@@ -66,7 +95,9 @@ function main(): void {
 
   const started = performance.now();
   const dossier = buildDossier(OUT, CAPS);
-  writeFileSync(join(OUT, 'dossier.json'), dossier);
+  const dossierPath = join(OUT, 'dossier.json');
+  writeFileSync(dossierPath, dossier);
+  chmodSync(dossierPath, 0o644);
   const ms = Math.round(performance.now() - started);
 
   // One line a human can read in a build log: what went in and how big it came out.
